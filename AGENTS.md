@@ -51,6 +51,20 @@ person deploys after it. The procedure is the `team:release` skill of the team p
 (`gh api repos/HipoFinance/claude-team/contents/plugins/team/skills/release/SKILL.md -H "Accept: application/vnd.github.raw"`)
 and follow it.
 
+## Risk and money paths
+
+Risk: `all-tier-3`. Every change to code here gets the deepest review: the two money audits and the code review, without being asked.
+The list is `.claude/money-map.txt`, read by the team's review (`team:risk-review`); how it works is
+in `specs/review-depth.md` of the `claude-team` repo. Add a line there when you add a new way to pay or a new
+balance.
+
+## Review focus
+
+The angles a code review takes here. First version, for Behrang to correct.
+
+- What is sent, to which address and when: the message body, the destination, the time window the contract accepts.
+- Failure and retry: a message sent twice, a window missed, a node that answers late or wrong.
+
 ## Easy to get wrong
 
 **Never widen a read into a guess.** `parseTreasuryState` exists to reject, not to parse. If the
