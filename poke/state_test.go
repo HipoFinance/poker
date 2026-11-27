@@ -160,6 +160,51 @@ func TestParseParticipationInsistsOnExactConsumption(t *testing.T) {
 	}
 }
 
+// The next treasury release appends one Coins field after stake_held_until. A record with it,
+// at zero or at a real amount, parses to the same values; anything after that one field, or a
+// stray ref, is still not a participation.
+func TestParseParticipationAcceptsOneTrailingCoins(t *testing.T) {
+	record := func(tail func(b *cell.Builder)) *cell.Cell {
+		b := cell.BeginCell().
+			MustStoreUInt(uint64(StateHeld), 4).
+			MustStoreUInt(3, 16)
+		// one non-empty dictionary, so the refs check sees a consumed ref
+		b.MustStoreMaybeRef(cell.BeginCell().MustStoreUInt(1, 8).EndCell())
+		for i := 1; i < 7; i++ {
+			b.MustStoreBoolBit(false)
+		}
+		b.MustStoreBigCoins(big.NewInt(5)).
+			MustStoreBigCoins(big.NewInt(0)).
+			MustStoreBigUInt(currentHash, 256).
+			MustStoreUInt(65536, 32).
+			MustStoreUInt(1795837704, 32)
+		tail(b)
+		return b.EndCell()
+	}
+	for _, amount := range []int64{0, 1, 1_190_000_000_000} {
+		p, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreBigCoins(big.NewInt(amount)) }))
+		if err != nil {
+			t.Fatalf("trailing coins %d rejected: %v", amount, err)
+		}
+		if p.State != StateHeld || p.Size != 3 || p.StakeHeldUntil != 1795837704 || p.TotalStaked.Int64() != 5 {
+			t.Fatalf("trailing coins %d misread the record: %+v", amount, p)
+		}
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) {
+		b.MustStoreBigCoins(big.NewInt(7)).MustStoreUInt(1, 1)
+	})); err == nil || !strings.Contains(err.Error(), "bits left unread") {
+		t.Fatalf("a bit after the trailing coins was accepted or misreported: %v", err)
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) {
+		b.MustStoreBigCoins(big.NewInt(7)).MustStoreRef(cell.BeginCell().EndCell())
+	})); err == nil || !strings.Contains(err.Error(), "refs left unread") {
+		t.Fatalf("a stray ref was accepted or misreported: %v", err)
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(0xf, 4).MustStoreUInt(1, 8) })); err == nil {
+		t.Fatal("a truncated trailing coins field was accepted")
+	}
+}
+
 func TestParseTimesPinsItsLength(t *testing.T) {
 	if _, err := parseTimes(timesTuple(1, 2, 3, 4, 5, 6)[:5]); err == nil {
 		t.Fatal("a short get_times answer was accepted")

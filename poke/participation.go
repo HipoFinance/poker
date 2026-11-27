@@ -62,8 +62,10 @@ type Participation struct {
 // a tidiness flourish: this service finds the participations dictionary at a positional index of
 // get_treasury_state, and if that index ever stops meaning "participations" - which it has done
 // before, see the getter's own comment - some other dictionary lands here. Nearly any other cell
-// fails to end precisely after 4 + 16 bits, seven dictionaries, two Coins, 256 bits and two
-// uint32s, so this turns a silent misread into a read failure, and a read failure into blind mode.
+// fails to end precisely after 4 + 16 bits, seven dictionaries, two Coins, 256 bits, two
+// uint32s and at most one trailing Coins (appended by the next treasury release), with every ref
+// consumed by the dictionaries, so this turns a silent misread into a read failure, and a read
+// failure into blind mode.
 func ParseParticipation(c *cell.Cell) (Participation, error) {
 	var p Participation
 	if c == nil {
@@ -111,8 +113,20 @@ func ParseParticipation(c *cell.Cell) (Participation, error) {
 	if err != nil {
 		return p, fmt.Errorf("stake_held_until: %w", err)
 	}
+	// The next treasury release appends one Coins field after stake_held_until. It is optional
+	// here so that this build reads the treasury before and after that upgrade; nothing in this
+	// service uses its value. Exactly one Coins field may follow, so the consumption check below
+	// still rejects any other cell.
+	if s.BitsLeft() > 0 {
+		if _, err := s.LoadBigCoins(); err != nil {
+			return p, fmt.Errorf("trailing coins: %w", err)
+		}
+	}
 	if left := s.BitsLeft(); left != 0 {
 		return p, fmt.Errorf("%d bits left unread: this is not a participation", left)
+	}
+	if s.RefsNum() != 0 {
+		return p, fmt.Errorf("%d refs left unread: this is not a participation", s.RefsNum())
 	}
 
 	return Participation{
