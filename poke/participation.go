@@ -63,8 +63,8 @@ type Participation struct {
 // get_treasury_state, and if that index ever stops meaning "participations" - which it has done
 // before, see the getter's own comment - some other dictionary lands here. Nearly any other cell
 // fails to end precisely after 4 + 16 bits, seven dictionaries, two Coins, 256 bits, two
-// uint32s and at most one trailing Coins (appended by the next treasury release), with every ref
-// consumed by the dictionaries, so this turns a silent misread into a read failure, and a read
+// uint32s and one of three tails (nothing; pending_take; pending_take, a uint24 and two Coins),
+// with every ref consumed by the dictionaries, so this turns a silent misread into a read failure, and a read
 // failure into blind mode.
 func ParseParticipation(c *cell.Cell) (Participation, error) {
 	var p Participation
@@ -113,13 +113,26 @@ func ParseParticipation(c *cell.Cell) (Participation, error) {
 	if err != nil {
 		return p, fmt.Errorf("stake_held_until: %w", err)
 	}
-	// The next treasury release appends one Coins field after stake_held_until. It is optional
-	// here so that this build reads the treasury before and after that upgrade; nothing in this
-	// service uses its value. Exactly one Coins field may follow, so the consumption check below
+	// Two treasury releases appended fields after stake_held_until: pending_take (Coins, live since
+	// 2026-11-28), then part_rate:uint24, part_w:Coins and part_g:Coins (the deposit pricing bundle,
+	// contract d174614), which pack_participation always writes after pending_take. Both are optional
+	// here, so that this build reads the treasury before and after that upgrade; nothing in this
+	// service uses their values. Only these two tails may follow, so the consumption check below
 	// still rejects any other cell.
 	if s.BitsLeft() > 0 {
 		if _, err := s.LoadBigCoins(); err != nil {
-			return p, fmt.Errorf("trailing coins: %w", err)
+			return p, fmt.Errorf("pending_take: %w", err)
+		}
+	}
+	if s.BitsLeft() > 0 {
+		if _, err := s.LoadUInt(24); err != nil {
+			return p, fmt.Errorf("part_rate: %w", err)
+		}
+		if _, err := s.LoadBigCoins(); err != nil {
+			return p, fmt.Errorf("part_w: %w", err)
+		}
+		if _, err := s.LoadBigCoins(); err != nil {
+			return p, fmt.Errorf("part_g: %w", err)
 		}
 	}
 	if left := s.BitsLeft(); left != 0 {

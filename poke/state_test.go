@@ -149,9 +149,10 @@ func TestParseParticipationInsistsOnExactConsumption(t *testing.T) {
 		MustStoreUInt(12, 32).
 		MustStoreUInt(0, 8).
 		EndCell()
+	// The eight bits read as a zero pending_take and the start of a truncated part_rate.
 	if _, err := ParseParticipation(longCell); err == nil {
 		t.Fatal("a participation with trailing bits was accepted")
-	} else if !strings.Contains(err.Error(), "bits left unread") {
+	} else if !strings.Contains(err.Error(), "part_rate") {
 		t.Fatalf("unexpected error: %v", err)
 	}
 
@@ -192,8 +193,8 @@ func TestParseParticipationAcceptsOneTrailingCoins(t *testing.T) {
 	}
 	if _, err := ParseParticipation(record(func(b *cell.Builder) {
 		b.MustStoreBigCoins(big.NewInt(7)).MustStoreUInt(1, 1)
-	})); err == nil || !strings.Contains(err.Error(), "bits left unread") {
-		t.Fatalf("a bit after the trailing coins was accepted or misreported: %v", err)
+	})); err == nil || !strings.Contains(err.Error(), "part_rate") {
+		t.Fatalf("a bit after pending_take (a cut-off tail) was accepted or misreported: %v", err)
 	}
 	if _, err := ParseParticipation(record(func(b *cell.Builder) {
 		b.MustStoreBigCoins(big.NewInt(7)).MustStoreRef(cell.BeginCell().EndCell())
@@ -202,6 +203,67 @@ func TestParseParticipationAcceptsOneTrailingCoins(t *testing.T) {
 	}
 	if _, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(0xf, 4).MustStoreUInt(1, 8) })); err == nil {
 		t.Fatal("a truncated trailing coins field was accepted")
+	}
+}
+
+// The deposit pricing bundle (contract d174614) appends part_rate:uint24, part_w:Coins and
+// part_g:Coins after pending_take, and pack_participation always writes them. A record with that
+// tail parses to the same values; a truncated tail, a bit after it or a stray ref is still not a
+// participation.
+func TestParseParticipationAcceptsDepositPricingTail(t *testing.T) {
+	record := func(tail func(b *cell.Builder)) *cell.Cell {
+		b := cell.BeginCell().
+			MustStoreUInt(uint64(StateValidating), 4).
+			MustStoreUInt(4, 16)
+		b.MustStoreMaybeRef(cell.BeginCell().MustStoreUInt(1, 8).EndCell())
+		for i := 1; i < 7; i++ {
+			b.MustStoreBoolBit(false)
+		}
+		b.MustStoreBigCoins(big.NewInt(9)).
+			MustStoreBigCoins(big.NewInt(0)).
+			MustStoreBigUInt(currentHash, 256).
+			MustStoreUInt(65536, 32).
+			MustStoreUInt(1797213960, 32).
+			MustStoreBigCoins(big.NewInt(1_190_000_000_000))
+		tail(b)
+		return b.EndCell()
+	}
+	full := func(rate uint64, w, g int64) func(b *cell.Builder) {
+		return func(b *cell.Builder) {
+			b.MustStoreUInt(rate, 24).MustStoreBigCoins(big.NewInt(w)).MustStoreBigCoins(big.NewInt(g))
+		}
+	}
+	for _, tc := range []struct {
+		rate uint64
+		w, g int64
+	}{{0, 0, 0}, {1_200_000, 2_040_000_000_000_000, 2_400_000_000_000}, {1<<24 - 1, 1, 1}} {
+		p, err := ParseParticipation(record(full(tc.rate, tc.w, tc.g)))
+		if err != nil {
+			t.Fatalf("tail %+v rejected: %v", tc, err)
+		}
+		if p.State != StateValidating || p.Size != 4 || p.StakeHeldUntil != 1797213960 || p.TotalStaked.Int64() != 9 {
+			t.Fatalf("tail %+v misread the record: %+v", tc, p)
+		}
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) {
+		full(5, 6, 7)(b)
+		b.MustStoreUInt(1, 1)
+	})); err == nil || !strings.Contains(err.Error(), "bits left unread") {
+		t.Fatalf("a bit after the tail was accepted or misreported: %v", err)
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) {
+		full(5, 6, 7)(b)
+		b.MustStoreRef(cell.BeginCell().EndCell())
+	})); err == nil || !strings.Contains(err.Error(), "refs left unread") {
+		t.Fatalf("a stray ref after the tail was accepted or misreported: %v", err)
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(5, 24) })); err == nil {
+		t.Fatal("a tail without part_w and part_g was accepted")
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) {
+		b.MustStoreUInt(5, 24).MustStoreBigCoins(big.NewInt(6))
+	})); err == nil {
+		t.Fatal("a tail without part_g was accepted")
 	}
 }
 
