@@ -248,7 +248,7 @@ func TestParseParticipationAcceptsDepositPricingTail(t *testing.T) {
 	if _, err := ParseParticipation(record(func(b *cell.Builder) {
 		full(5, 6, 7)(b)
 		b.MustStoreUInt(1, 1)
-	})); err == nil || !strings.Contains(err.Error(), "bits left unread") {
+	})); err == nil || !strings.Contains(err.Error(), "reference_yield") {
 		t.Fatalf("a bit after the tail was accepted or misreported: %v", err)
 	}
 	if _, err := ParseParticipation(record(func(b *cell.Builder) {
@@ -301,5 +301,56 @@ func TestParseTreasuryStateReportsLengthEvenWhenRejected(t *testing.T) {
 	}
 	if ts.Fields != treasuryStateMinFields-3 {
 		t.Fatalf("observed length %d was lost on rejection, want %d", ts.Fields, treasuryStateMinFields-3)
+	}
+}
+
+// The release after the deposit pricing bundle appends reference_yield:uint64 after part_g. A record
+// with it parses to the same values as one without; a cut-off field, a bit after it or a stray ref is
+// still not a participation.
+func TestParseParticipationAcceptsReferenceYieldTail(t *testing.T) {
+	record := func(tail func(b *cell.Builder)) *cell.Cell {
+		b := cell.BeginCell().
+			MustStoreUInt(uint64(StateValidating), 4).
+			MustStoreUInt(4, 16)
+		b.MustStoreMaybeRef(cell.BeginCell().MustStoreUInt(1, 8).EndCell())
+		for i := 1; i < 7; i++ {
+			b.MustStoreBoolBit(false)
+		}
+		b.MustStoreBigCoins(big.NewInt(9)).
+			MustStoreBigCoins(big.NewInt(0)).
+			MustStoreBigUInt(currentHash, 256).
+			MustStoreUInt(65536, 32).
+			MustStoreUInt(1797213960, 32).
+			MustStoreBigCoins(big.NewInt(1_190_000_000_000)).
+			MustStoreUInt(1_200_000, 24).
+			MustStoreBigCoins(big.NewInt(2_040_000_000_000_000)).
+			MustStoreBigCoins(big.NewInt(2_400_000_000_000))
+		tail(b)
+		return b.EndCell()
+	}
+	for _, referenceYield := range []uint64{0, 1, 1<<64 - 1} {
+		with, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(referenceYield, 64) }))
+		if err != nil {
+			t.Fatalf("reference_yield %d rejected: %v", referenceYield, err)
+		}
+		without, err := ParseParticipation(record(func(b *cell.Builder) {}))
+		if err != nil {
+			t.Fatalf("record without reference_yield rejected: %v", err)
+		}
+		if with.State != StateValidating || with.Size != 4 || with.StakeHeldUntil != 1797213960 || with.TotalStaked.Int64() != 9 {
+			t.Fatalf("reference_yield %d misread the record: %+v", referenceYield, with)
+		}
+		if with.State != without.State || with.Size != without.Size || with.StakeHeldUntil != without.StakeHeldUntil {
+			t.Fatalf("reference_yield %d changed the values read: %+v against %+v", referenceYield, with, without)
+		}
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(7, 32) })); err == nil || !strings.Contains(err.Error(), "reference_yield") {
+		t.Fatalf("a cut-off reference_yield was accepted or misreported: %v", err)
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(7, 64).MustStoreUInt(1, 1) })); err == nil || !strings.Contains(err.Error(), "bits left unread") {
+		t.Fatalf("a bit after reference_yield was accepted or misreported: %v", err)
+	}
+	if _, err := ParseParticipation(record(func(b *cell.Builder) { b.MustStoreUInt(7, 64).MustStoreRef(cell.BeginCell().EndCell()) })); err == nil || !strings.Contains(err.Error(), "refs left unread") {
+		t.Fatalf("a stray ref after reference_yield was accepted or misreported: %v", err)
 	}
 }

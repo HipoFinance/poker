@@ -63,7 +63,8 @@ type Participation struct {
 // get_treasury_state, and if that index ever stops meaning "participations" - which it has done
 // before, see the getter's own comment - some other dictionary lands here. Nearly any other cell
 // fails to end precisely after 4 + 16 bits, seven dictionaries, two Coins, 256 bits, two
-// uint32s and one of three tails (nothing; pending_take; pending_take, a uint24 and two Coins),
+// uint32s and one of four tails (nothing; pending_take; pending_take, a uint24 and two Coins; those and a
+// uint64 reference_yield),
 // with every ref consumed by the dictionaries, so this turns a silent misread into a read failure, and a read
 // failure into blind mode.
 func ParseParticipation(c *cell.Cell) (Participation, error) {
@@ -117,8 +118,9 @@ func ParseParticipation(c *cell.Cell) (Participation, error) {
 	// 2026-11-28), then part_rate:uint24, part_w:Coins and part_g:Coins (the deposit pricing bundle,
 	// contract d174614), which pack_participation always writes after pending_take. Both are optional
 	// here, so that this build reads the treasury before and after that upgrade; nothing in this
-	// service uses their values. Only these two tails may follow, so the consumption check below
-	// still rejects any other cell.
+	// service uses their values. The release after that appends reference_yield:uint64 after them,
+	// also optional. Only these three tails may follow, so the consumption check below still rejects
+	// any other cell.
 	if s.BitsLeft() > 0 {
 		if _, err := s.LoadBigCoins(); err != nil {
 			return p, fmt.Errorf("pending_take: %w", err)
@@ -133,6 +135,11 @@ func ParseParticipation(c *cell.Cell) (Participation, error) {
 		}
 		if _, err := s.LoadBigCoins(); err != nil {
 			return p, fmt.Errorf("part_g: %w", err)
+		}
+	}
+	if s.BitsLeft() > 0 {
+		if _, err := s.LoadUInt(64); err != nil {
+			return p, fmt.Errorf("reference_yield: %w", err)
 		}
 	}
 	if left := s.BitsLeft(); left != 0 {
